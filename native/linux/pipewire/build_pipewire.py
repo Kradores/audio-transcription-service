@@ -167,6 +167,16 @@ ffibuilder.cdef(
         ats_pw_client *client,
         ats_pw_source_info *out_source
     );
+
+    typedef struct ats_pw_sink_info {
+        int available;
+        char node_name[256];
+    } ats_pw_sink_info;
+
+    int ats_pw_client_get_default_sink(
+        ats_pw_client *client,
+        ats_pw_sink_info *out_sink
+    );
     """
 )
 

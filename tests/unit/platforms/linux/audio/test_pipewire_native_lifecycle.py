@@ -149,3 +149,77 @@ def test_default_source_rejects_invalid_arguments() -> None:
         )
         == -errno.EINVAL
     )
+
+
+def test_default_sink_is_unavailable_before_start() -> None:
+    client_ptr = ffi.new("ats_pw_client **")
+    error = ffi.new("ats_pw_error *")
+    sink = ffi.new("ats_pw_sink_info *")
+
+    assert (
+        lib.ats_pw_client_create(
+            client_ptr,
+            error,
+        )
+        == 0
+    )
+
+    client = client_ptr[0]
+
+    try:
+        # Verify that the getter clears previous output values.
+        sink.available = 1
+        ffi.memmove(sink.node_name, b"stale\x00", 6)
+
+        assert (
+            lib.ats_pw_client_get_default_sink(
+                client,
+                sink,
+            )
+            == 0
+        )
+
+        assert sink.available == 0
+        assert ffi.string(sink.node_name) == b""
+
+    finally:
+        lib.ats_pw_client_destroy(client)
+
+
+def test_default_sink_rejects_null_client() -> None:
+    sink = ffi.new("ats_pw_sink_info *")
+
+    assert (
+        lib.ats_pw_client_get_default_sink(
+            ffi.NULL,
+            sink,
+        )
+        == -errno.EINVAL
+    )
+
+
+def test_default_sink_rejects_null_output() -> None:
+    client_ptr = ffi.new("ats_pw_client **")
+    error = ffi.new("ats_pw_error *")
+
+    assert (
+        lib.ats_pw_client_create(
+            client_ptr,
+            error,
+        )
+        == 0
+    )
+
+    client = client_ptr[0]
+
+    try:
+        assert (
+            lib.ats_pw_client_get_default_sink(
+                client,
+                ffi.NULL,
+            )
+            == -errno.EINVAL
+        )
+
+    finally:
+        lib.ats_pw_client_destroy(client)

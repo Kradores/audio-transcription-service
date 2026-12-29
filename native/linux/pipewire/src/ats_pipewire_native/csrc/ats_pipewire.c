@@ -56,6 +56,10 @@ struct ats_pw_client {
         ATS_PW_NODE_NAME_CAPACITY
     ];
 
+    char default_sink_name[
+        ATS_PW_NODE_NAME_CAPACITY
+    ];
+
     int observer_sync_seq;
     bool observer_sync_pending;
 
@@ -642,13 +646,62 @@ int ats_pw_client_is_started(
 }
 
 
+/*
+ * Caller must hold the PipeWire thread-loop lock.
+ */
+static bool ats_pw_client_resolve_default_node(
+    const ats_pw_client *client,
+    const char *default_node_name,
+    const char *required_media_class,
+    char *out_node_name,
+    size_t out_node_name_capacity
+)
+{
+    const ats_pw_observed_node *node;
+
+    if (default_node_name[0] == '\0') {
+        return false;
+    }
+
+    for (
+        node = client->nodes;
+        node != NULL;
+        node = node->next
+    ) {
+        if (
+            strcmp(
+                node->node_name,
+                default_node_name
+            ) != 0
+        ) {
+            continue;
+        }
+
+        if (
+            strcmp(
+                node->media_class,
+                required_media_class
+            ) != 0
+        ) {
+            continue;
+        }
+
+        return ats_pw_copy_string(
+            out_node_name,
+            out_node_name_capacity,
+            node->node_name
+        );
+    }
+
+    return false;
+}
+
+
 int ats_pw_client_get_default_source(
     ats_pw_client *client,
     ats_pw_source_info *out_source
 )
 {
-    ats_pw_observed_node *node;
-
     if (
         client == NULL ||
         out_source == NULL
@@ -670,50 +723,57 @@ int ats_pw_client_get_default_source(
         client->thread_loop
     );
 
+    out_source->available =
+        ats_pw_client_resolve_default_node(
+            client,
+            client->default_source_name,
+            "Audio/Source",
+            out_source->node_name,
+            sizeof(out_source->node_name)
+        ) ? 1 : 0;
+
+    pw_thread_loop_unlock(
+        client->thread_loop
+    );
+
+    return 0;
+}
+
+
+int ats_pw_client_get_default_sink(
+    ats_pw_client *client,
+    ats_pw_sink_info *out_sink
+)
+{
     if (
-        client->default_source_name[0]
-        != '\0'
+        client == NULL ||
+        out_sink == NULL
     ) {
-        for (
-            node = client->nodes;
-            node != NULL;
-            node = node->next
-        ) {
-            if (
-                strcmp(
-                    node->node_name,
-                    client->
-                        default_source_name
-                ) != 0
-            ) {
-                continue;
-            }
-
-            if (
-                strcmp(
-                    node->media_class,
-                    "Audio/Source"
-                ) != 0
-            ) {
-                continue;
-            }
-
-            if (
-                ats_pw_copy_string(
-                    out_source->node_name,
-                    sizeof(
-                        out_source->
-                            node_name
-                    ),
-                    node->node_name
-                )
-            ) {
-                out_source->available = 1;
-            }
-
-            break;
-        }
+        return -EINVAL;
     }
+
+    memset(
+        out_sink,
+        0,
+        sizeof(*out_sink)
+    );
+
+    if (!client->loop_started) {
+        return 0;
+    }
+
+    pw_thread_loop_lock(
+        client->thread_loop
+    );
+
+    out_sink->available =
+        ats_pw_client_resolve_default_node(
+            client,
+            client->default_sink_name,
+            "Audio/Sink",
+            out_sink->node_name,
+            sizeof(out_sink->node_name)
+        ) ? 1 : 0;
 
     pw_thread_loop_unlock(
         client->thread_loop
@@ -1233,8 +1293,9 @@ static void ats_pw_client_add_node(
 }
 
 
-static void ats_pw_client_set_default_source(
-    ats_pw_client *client,
+static void ats_pw_parse_default_node_name(
+    char *destination,
+    size_t destination_capacity,
     const char *value
 )
 {
@@ -1249,8 +1310,7 @@ static void ats_pw_client_set_default_source(
         ATS_PW_NODE_NAME_CAPACITY
     ];
 
-    client->default_source_name[0] =
-        '\0';
+    destination[0] = '\0';
 
     if (value == NULL) {
         return;
@@ -1314,10 +1374,8 @@ static void ats_pw_client_set_default_source(
         }
 
         (void)ats_pw_copy_string(
-            client->default_source_name,
-            sizeof(
-                client->default_source_name
-            ),
+            destination,
+            destination_capacity,
             node_name
         );
 
@@ -1347,8 +1405,8 @@ static int ats_pw_client_on_metadata_property(
      * was cleared.
      */
     if (key == NULL) {
-        client->default_source_name[0] =
-            '\0';
+        client->default_source_name[0] = '\0';
+        client->default_sink_name[0] = '\0';
 
         return 0;
     }
@@ -1357,15 +1415,25 @@ static int ats_pw_client_on_metadata_property(
         strcmp(
             key,
             "default.audio.source"
-        ) != 0
+        ) == 0
     ) {
-        return 0;
+        ats_pw_parse_default_node_name(
+            client->default_source_name,
+            sizeof(client->default_source_name),
+            value
+        );
+    } else if (
+        strcmp(
+            key,
+            "default.audio.sink"
+        ) == 0
+    ) {
+        ats_pw_parse_default_node_name(
+            client->default_sink_name,
+            sizeof(client->default_sink_name),
+            value
+        );
     }
-
-    ats_pw_client_set_default_source(
-        client,
-        value
-    );
 
     return 0;
 }
@@ -1511,8 +1579,8 @@ static void ats_pw_client_on_registry_global_remove(
     client->default_metadata_id =
         PW_ID_ANY;
 
-    client->default_source_name[0] =
-        '\0';
+    client->default_source_name[0] = '\0';
+    client->default_sink_name[0] = '\0';
 }
 
 
@@ -1731,8 +1799,8 @@ static void ats_pw_client_stop_observer(
         client
     );
 
-    client->default_source_name[0] =
-        '\0';
+    client->default_source_name[0] = '\0';
+    client->default_sink_name[0] = '\0';
 }
 
 
