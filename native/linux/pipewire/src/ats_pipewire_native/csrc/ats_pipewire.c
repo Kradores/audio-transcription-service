@@ -83,8 +83,60 @@ struct ats_pw_transport {
 };
 
 
+typedef enum ats_pw_capture_kind {
+    ATS_PW_CAPTURE_KIND_MICROPHONE = 1
+} ats_pw_capture_kind;
+
+
+typedef struct ats_pw_capture_config {
+    const char *stream_name;
+    const char *media_role;
+    const char *capture_sink;
+
+    uint32_t channels;
+
+    const char *create_operation;
+    const char *allocate_operation;
+    const char *resolve_operation;
+    const char *start_operation;
+    const char *create_stream_operation;
+    const char *connect_stream_operation;
+} ats_pw_capture_config;
+
+
+static const ats_pw_capture_config
+ats_pw_microphone_config = {
+    .stream_name =
+        "Audio Transcription Service Microphone",
+
+    .media_role = "Communication",
+    .capture_sink = "false",
+    .channels = 1,
+
+    .create_operation =
+        "Create PipeWire microphone capture",
+
+    .allocate_operation =
+        "Allocate PipeWire microphone capture",
+
+    .resolve_operation =
+        "Resolve PipeWire microphone source",
+
+    .start_operation =
+        "Start PipeWire microphone capture",
+
+    .create_stream_operation =
+        "Create PipeWire microphone stream",
+
+    .connect_stream_operation =
+        "Connect PipeWire microphone stream",
+};
+
+
 struct ats_pw_capture {
     ats_pw_client *client;
+    ats_pw_capture_kind kind;
+    const ats_pw_capture_config *config;
 
     struct pw_stream *stream;
     struct spa_hook stream_listener;
@@ -2062,8 +2114,24 @@ requeue:
 }
 
 
-int ats_pw_microphone_create(
+static const ats_pw_capture_config *
+ats_pw_capture_get_config(
+    ats_pw_capture_kind kind
+)
+{
+    switch (kind) {
+        case ATS_PW_CAPTURE_KIND_MICROPHONE:
+            return &ats_pw_microphone_config;
+
+        default:
+            return NULL;
+    }
+}
+
+
+static int ats_pw_capture_create(
     ats_pw_client *client,
+    ats_pw_capture_kind kind,
     uint32_t queue_capacity,
     uint32_t max_payload_size,
     ats_pw_capture **out_capture,
@@ -2071,9 +2139,24 @@ int ats_pw_microphone_create(
 )
 {
     ats_pw_capture *capture;
+
+    const ats_pw_capture_config *config;
+
     int result;
 
     ats_pw_error_clear(error);
+
+    config = ats_pw_capture_get_config(kind);
+
+    if (config == NULL) {
+        ats_pw_error_set(
+            error,
+            EINVAL,
+            "Resolve PipeWire capture configuration"
+        );
+
+        return -EINVAL;
+    }
 
     if (
         client == NULL ||
@@ -2082,7 +2165,7 @@ int ats_pw_microphone_create(
         ats_pw_error_set(
             error,
             EINVAL,
-            "Create PipeWire microphone capture"
+            config->create_operation
         );
 
         return -EINVAL;
@@ -2099,13 +2182,15 @@ int ats_pw_microphone_create(
         ats_pw_error_set(
             error,
             ENOMEM,
-            "Allocate PipeWire microphone capture"
+            config->allocate_operation
         );
 
         return -ENOMEM;
     }
 
     capture->client = client;
+    capture->kind = kind;
+    capture->config = config;
 
     atomic_init(
         &capture->stream_state,
@@ -2161,6 +2246,94 @@ int ats_pw_microphone_create(
 }
 
 
+int ats_pw_microphone_create(
+    ats_pw_client *client,
+    uint32_t queue_capacity,
+    uint32_t max_payload_size,
+    ats_pw_capture **out_capture,
+    ats_pw_error *error
+)
+{
+    return ats_pw_capture_create(
+        client,
+        ATS_PW_CAPTURE_KIND_MICROPHONE,
+        queue_capacity,
+        max_payload_size,
+        out_capture,
+        error
+    );
+}
+
+
+static int ats_pw_capture_resolve_target(
+    const ats_pw_capture *capture,
+    char *out_node_name,
+    size_t out_node_name_capacity,
+    ats_pw_error *error
+)
+{
+    ats_pw_source_info source = {0};
+
+    int result;
+
+    switch (capture->kind) {
+        case ATS_PW_CAPTURE_KIND_MICROPHONE:
+            result =
+                ats_pw_client_get_default_source(
+                    capture->client,
+                    &source
+                );
+
+            if (result < 0) {
+                ats_pw_error_set(
+                    error,
+                    -result,
+                    capture->config->resolve_operation
+                );
+
+                return result;
+            }
+
+            if (!source.available) {
+                ats_pw_error_set(
+                    error,
+                    ENODEV,
+                    capture->config->start_operation
+                );
+
+                return -ENODEV;
+            }
+
+            if (
+                !ats_pw_copy_string(
+                    out_node_name,
+                    out_node_name_capacity,
+                    source.node_name
+                )
+            ) {
+                ats_pw_error_set(
+                    error,
+                    EINVAL,
+                    capture->config->resolve_operation
+                );
+
+                return -EINVAL;
+            }
+
+            return 0;
+
+        default:
+            ats_pw_error_set(
+                error,
+                EINVAL,
+                "Resolve PipeWire capture target"
+            );
+
+            return -EINVAL;
+    }
+}
+
+
 int ats_pw_capture_start(
     ats_pw_capture *capture,
     ats_pw_error *error
@@ -2169,7 +2342,9 @@ int ats_pw_capture_start(
     struct pw_properties *properties;
     const struct spa_pod *params[1];
 
-    ats_pw_source_info source = {0};
+    char target_node_name[
+        ATS_PW_NODE_NAME_CAPACITY
+    ] = {0};
 
     uint8_t parameter_buffer[1024];
 
@@ -2218,29 +2393,15 @@ int ats_pw_capture_start(
         return -ENOTCONN;
     }
 
-    result = ats_pw_client_get_default_source(
-        capture->client,
-        &source
+    result = ats_pw_capture_resolve_target(
+        capture,
+        target_node_name,
+        sizeof(target_node_name),
+        error
     );
 
     if (result < 0) {
-        ats_pw_error_set(
-            error,
-            -result,
-            "Resolve PipeWire microphone source"
-        );
-
         return result;
-    }
-
-    if (!source.available) {
-        ats_pw_error_set(
-            error,
-            ENODEV,
-            "Start PipeWire microphone capture"
-        );
-
-        return -ENODEV;
     }
 
     properties = pw_properties_new(
@@ -2251,13 +2412,13 @@ int ats_pw_capture_start(
         "Capture",
 
         PW_KEY_MEDIA_ROLE,
-        "Communication",
+        capture->config->media_role,
 
         PW_KEY_STREAM_CAPTURE_SINK,
-        "false",
+        capture->config->capture_sink,
 
         PW_KEY_TARGET_OBJECT,
-        source.node_name,
+        target_node_name,
 
         NULL
     );
@@ -2280,7 +2441,7 @@ int ats_pw_capture_start(
 
     capture->stream = pw_stream_new(
         capture->client->core,
-        "Audio Transcription Service Microphone",
+        capture->config->stream_name,
         properties
     );
 
@@ -2297,7 +2458,7 @@ int ats_pw_capture_start(
         ats_pw_error_set(
             error,
             error_code,
-            "Create PipeWire microphone stream"
+            capture->config->create_stream_operation
         );
 
         return -error_code;
@@ -2313,7 +2474,8 @@ int ats_pw_capture_start(
     capture->listener_added = true;
 
     /*
-     * Force application-visible PCM to S16LE mono,
+     * Force application-visible PCM to S16LE
+     * with the configured channel count,
      * but allow PipeWire to negotiate the graph rate.
      */
     params[0] =
@@ -2323,7 +2485,9 @@ int ats_pw_capture_start(
             &SPA_AUDIO_INFO_RAW_INIT(
                 .format =
                     SPA_AUDIO_FORMAT_S16_LE,
-                .channels = 1
+
+                .channels =
+                    capture->config->channels
             )
         );
 
@@ -2363,7 +2527,7 @@ int ats_pw_capture_start(
         ats_pw_error_set(
             error,
             -result,
-            "Connect PipeWire microphone stream"
+            capture->config->connect_stream_operation
         );
 
         return result;
