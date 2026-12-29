@@ -399,3 +399,65 @@ is deferred because suitable hardware is not currently available.
 
 This deferred validation is not considered passed and should be performed
 when compatible external hardware becomes available.
+
+## Linux platform support — native microphone foundation
+
+Status: native microphone hardware acceptance complete.
+
+The Linux capture implementation follows ADR-056, ADR-057, and
+ADR-058.
+
+### Completed
+
+- Native PipeWire package with compiled CFFI bindings.
+- Native client lifecycle.
+- Bounded preallocated SPSC audio transport.
+- Native microphone capture stream.
+- Registry and default-source metadata observation.
+- Synchronized initial registry and metadata discovery.
+- Semantic microphone source validation.
+- Invalid microphone startup rejection.
+- Native Ubuntu microphone PCM capture acceptance.
+- Default microphone migration in both directions.
+- Physical Bluetooth microphone disconnect.
+- Automatic internal microphone fallback.
+- Automatic Bluetooth microphone restoration after reconnect.
+- Audible verification of captured microphone audio.
+- Clean native capture and client shutdown.
+
+Native hardware acceptance confirmed that ordinary default-source
+migration and physical Bluetooth device recovery can be handled by
+PipeWire and WirePlumber without application-driven stream recreation.
+
+### Current milestone — native system audio capture
+
+Implement and validate the second native Linux capture path.
+
+Scope:
+
+- default audio sink observation;
+- semantic sink resolution;
+- native sink-monitor capture;
+- shared microphone and system audio stream infrastructure;
+- bounded native PCM transport;
+- native system audio lifecycle tests;
+- real output-device capture acceptance;
+- default output-device migration;
+- physical output-device disconnect and reconnect;
+- simultaneous microphone and system audio capture.
+
+### Subsequent milestones
+
+1. Native capture health and discontinuity detection.
+2. Native stream and PipeWire connection recovery.
+3. Python `AudioCapture` adapter.
+4. Linux platform composition.
+5. Complete capture-to-persistence transcription acceptance.
+6. Sustained Linux runtime validation.
+7. Windows regression validation.
+8. Linux distribution and packaging.
+
+Linux application support is not considered complete until both capture
+paths, recovery behavior, shared pipeline integration, and platform
+quality gates have been validated.
+

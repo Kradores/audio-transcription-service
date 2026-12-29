@@ -988,3 +988,253 @@ pytest:
 
 Two existing `torch.jit.load` deprecation warnings under Python 3.14 remain
 known and unrelated to this milestone.
+
+
+## Native Linux PipeWire microphone acceptance
+
+The native microphone implementation requires both deterministic automated
+tests and real-device acceptance on native Linux.
+
+WSL validation does not replace native hardware acceptance.
+
+### Validated environment
+
+- Ubuntu 26.04.1 LTS, native Live USB
+- PipeWire 1.6.2
+- WirePlumber 1.6.2
+- Python 3.14
+- Internal ALSA microphone (Realtek ALC294)
+- Razer Barracuda X Bluetooth microphone
+
+The native CFFI extension was built successfully against the installed
+PipeWire development headers.
+
+The compiled extension reported matching header and runtime library
+versions.
+
+### Automated validation
+
+The focused Linux native audio test suite completed successfully:
+
+```text
+20 passed
+```
+
+Coverage includes:
+
+- native client lifecycle;
+- bounded native transport;
+- native microphone capture lifecycle;
+- Python native-client wrapper;
+- default-source lookup before client startup;
+- invalid argument handling.
+
+### Default-source eligibility
+
+The microphone capture implementation resolves the effective default
+source through PipeWire registry and metadata observation.
+
+A default source must resolve to an eligible `Audio/Source` node.
+
+Validated scenarios:
+
+| Environment | Default source | Result |
+| --- | --- | --- |
+| WSL without a microphone | `auto_null` | Capture startup rejected with `ENODEV` |
+| Native Ubuntu | Internal ALSA microphone | Source resolved immediately after client startup |
+| Native Ubuntu | Bluetooth microphone | Source resolved and capture started |
+
+The native positive-path result confirms that registry observation,
+metadata parsing, semantic source resolution, and initial synchronization
+work together.
+
+### Stable microphone PCM capture
+
+A ten-second native capture experiment validated:
+
+- negotiated PCM format;
+- actual microphone speech;
+- monotonically increasing timestamps;
+- payload size consistency;
+- bounded transport integrity;
+- clean resource shutdown.
+
+Measured results:
+
+```text
+sample_rate=48000
+channels=1
+sample_type=S16LE
+
+process_callbacks=466
+written_records=466
+read_records=466
+dropped_records=0
+
+total_frames=477184
+total_bytes=954368
+audio_duration_seconds=9.941
+
+timestamp_errors=0
+size_errors=0
+invalid_buffers=0
+oversized_buffers=0
+remaining_queue_depth=0
+```
+
+The captured PCM was exported to WAV and verified through audible
+playback.
+
+The native callback delivered 1024 frames per record, corresponding
+to approximately 21.333 ms at 48000 Hz.
+
+Native capture must therefore not assume a fixed 20 ms buffer duration.
+
+### Default microphone migration
+
+The existing capture stream was validated while changing the effective
+default microphone:
+
+```text
+internal microphone
+    -> Bluetooth microphone
+    -> internal microphone
+```
+
+The experiment retained one native client and one application-created
+capture stream.
+
+PipeWire graph inspection confirmed that the same stream node was
+relinked to the appropriate microphone in each stage.
+
+Captured WAV playback independently confirmed the active microphone.
+
+Measured results:
+
+```text
+measurement_duration_seconds=60
+source_changes=2
+format_changes=0
+
+process_callbacks=2805
+written_records=2805
+read_records=2805
+dropped_records=0
+
+total_frames=2872320
+audio_duration_seconds=59.840
+
+timestamp_errors=0
+size_errors=0
+invalid_buffers=0
+oversized_buffers=0
+
+max_excess_timestamp_gap_ms=81.418
+max_delivery_interval_ms=103.554
+```
+
+No application-driven stream recreation was required.
+
+### Physical microphone disconnect and reconnect
+
+The Bluetooth microphone was physically disconnected while capture
+was active, then reconnected.
+
+Validated routing:
+
+```text
+Bluetooth microphone
+    -> physical disconnect
+    -> automatic internal microphone fallback
+    -> Bluetooth reconnect
+    -> automatic Bluetooth microphone restoration
+```
+
+WirePlumber retained the configured Bluetooth preference while
+temporarily selecting the available internal microphone.
+
+The native observer detected both effective default-source changes.
+
+The Bluetooth source received a different numerical node ID after
+reconnection while retaining its semantic node name.
+
+The existing capture stream recovered without application-driven
+recreation.
+
+Measured results:
+
+```text
+measurement_duration_seconds=60
+source_changes=2
+format_changes=0
+
+process_callbacks=2717
+written_records=2717
+read_records=2717
+dropped_records=0
+
+total_frames=2782208
+audio_duration_seconds=57.963
+
+timestamp_errors=0
+size_errors=0
+invalid_buffers=0
+oversized_buffers=0
+
+max_excess_timestamp_gap_ms=2080.239
+max_delivery_interval_ms=2100.878
+```
+
+The observed stream state during physical disconnection was:
+
+```text
+STREAMING -> PAUSED -> STREAMING
+```
+
+The capture stream recovered automatically after approximately two
+seconds of interruption.
+
+PipeWire graph inspection and audible WAV playback confirmed successful
+fallback and restoration.
+
+### Acceptance conclusions
+
+The validated environment demonstrates that:
+
+- semantic default-source targeting permits ordinary WirePlumber
+  default-device migration;
+- physical device removal does not necessarily require application-driven
+  stream recreation;
+- temporary `PAUSED` state does not necessarily indicate permanent failure;
+- numerical PipeWire node IDs must not be treated as persistent identities;
+- PipeWire can preserve the negotiated application PCM format across
+  hardware changes;
+- transport overflow and native audio interruption are distinct failure
+  conditions;
+- stream-state observation alone is insufficient to detect all audio
+  discontinuities.
+
+The measured timing gaps are acceptance observations, not production
+recovery thresholds.
+
+The acceptance scripts sampled stream state periodically and may not
+have observed every short-lived state transition.
+
+### Remaining Linux acceptance
+
+The microphone hardware acceptance milestone does not establish
+complete Linux recovery or application-level correctness.
+
+Remaining validation includes:
+
+- disappearance of all eligible microphone sources;
+- invalid fallback-source handling during active capture;
+- PipeWire server and core connection failure;
+- native system audio capture;
+- output-device migration and physical output-device removal;
+- simultaneous microphone and system audio capture;
+- discontinuity notification ordering;
+- Python `AudioCapture` integration;
+- complete transcription pipeline acceptance;
+- sustained runtime stability;
+- Windows regression validation.
