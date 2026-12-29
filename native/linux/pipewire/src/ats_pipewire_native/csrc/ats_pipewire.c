@@ -84,7 +84,8 @@ struct ats_pw_transport {
 
 
 typedef enum ats_pw_capture_kind {
-    ATS_PW_CAPTURE_KIND_MICROPHONE = 1
+    ATS_PW_CAPTURE_KIND_MICROPHONE = 1,
+    ATS_PW_CAPTURE_KIND_SYSTEM_AUDIO = 2
 } ats_pw_capture_kind;
 
 
@@ -130,6 +131,35 @@ ats_pw_microphone_config = {
 
     .connect_stream_operation =
         "Connect PipeWire microphone stream",
+};
+
+
+static const ats_pw_capture_config
+ats_pw_system_audio_config = {
+    .stream_name =
+        "Audio Transcription Service System Audio",
+
+    .media_role = "Music",
+    .capture_sink = "true",
+    .channels = 2,
+
+    .create_operation =
+        "Create PipeWire system audio capture",
+
+    .allocate_operation =
+        "Allocate PipeWire system audio capture",
+
+    .resolve_operation =
+        "Resolve PipeWire system audio sink",
+
+    .start_operation =
+        "Start PipeWire system audio capture",
+
+    .create_stream_operation =
+        "Create PipeWire system audio stream",
+
+    .connect_stream_operation =
+        "Connect PipeWire system audio stream",
 };
 
 
@@ -2123,6 +2153,9 @@ ats_pw_capture_get_config(
         case ATS_PW_CAPTURE_KIND_MICROPHONE:
             return &ats_pw_microphone_config;
 
+        case ATS_PW_CAPTURE_KIND_SYSTEM_AUDIO:
+            return &ats_pw_system_audio_config;
+
         default:
             return NULL;
     }
@@ -2265,6 +2298,25 @@ int ats_pw_microphone_create(
 }
 
 
+int ats_pw_system_audio_create(
+    ats_pw_client *client,
+    uint32_t queue_capacity,
+    uint32_t max_payload_size,
+    ats_pw_capture **out_capture,
+    ats_pw_error *error
+)
+{
+    return ats_pw_capture_create(
+        client,
+        ATS_PW_CAPTURE_KIND_SYSTEM_AUDIO,
+        queue_capacity,
+        max_payload_size,
+        out_capture,
+        error
+    );
+}
+
+
 static int ats_pw_capture_resolve_target(
     const ats_pw_capture *capture,
     char *out_node_name,
@@ -2273,7 +2325,11 @@ static int ats_pw_capture_resolve_target(
 )
 {
     ats_pw_source_info source = {0};
+    ats_pw_sink_info sink = {0};
 
+    const char *node_name = NULL;
+
+    int available = 0;
     int result;
 
     switch (capture->kind) {
@@ -2284,43 +2340,22 @@ static int ats_pw_capture_resolve_target(
                     &source
                 );
 
-            if (result < 0) {
-                ats_pw_error_set(
-                    error,
-                    -result,
-                    capture->config->resolve_operation
+            available = source.available;
+            node_name = source.node_name;
+
+            break;
+
+        case ATS_PW_CAPTURE_KIND_SYSTEM_AUDIO:
+            result =
+                ats_pw_client_get_default_sink(
+                    capture->client,
+                    &sink
                 );
 
-                return result;
-            }
+            available = sink.available;
+            node_name = sink.node_name;
 
-            if (!source.available) {
-                ats_pw_error_set(
-                    error,
-                    ENODEV,
-                    capture->config->start_operation
-                );
-
-                return -ENODEV;
-            }
-
-            if (
-                !ats_pw_copy_string(
-                    out_node_name,
-                    out_node_name_capacity,
-                    source.node_name
-                )
-            ) {
-                ats_pw_error_set(
-                    error,
-                    EINVAL,
-                    capture->config->resolve_operation
-                );
-
-                return -EINVAL;
-            }
-
-            return 0;
+            break;
 
         default:
             ats_pw_error_set(
@@ -2331,6 +2366,44 @@ static int ats_pw_capture_resolve_target(
 
             return -EINVAL;
     }
+
+    if (result < 0) {
+        ats_pw_error_set(
+            error,
+            -result,
+            capture->config->resolve_operation
+        );
+
+        return result;
+    }
+
+    if (!available) {
+        ats_pw_error_set(
+            error,
+            ENODEV,
+            capture->config->start_operation
+        );
+
+        return -ENODEV;
+    }
+
+    if (
+        !ats_pw_copy_string(
+            out_node_name,
+            out_node_name_capacity,
+            node_name
+        )
+    ) {
+        ats_pw_error_set(
+            error,
+            EINVAL,
+            capture->config->resolve_operation
+        );
+
+        return -EINVAL;
+    }
+
+    return 0;
 }
 
 

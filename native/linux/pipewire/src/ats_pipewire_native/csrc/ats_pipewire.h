@@ -149,6 +149,14 @@ int ats_pw_microphone_create(
     ats_pw_error *error
 );
 
+int ats_pw_system_audio_create(
+    ats_pw_client *client,
+    uint32_t queue_capacity,
+    uint32_t max_payload_size,
+    ats_pw_capture **out_capture,
+    ats_pw_error *error
+);
+
 int ats_pw_capture_start(
     ats_pw_capture *capture,
     ats_pw_error *error
