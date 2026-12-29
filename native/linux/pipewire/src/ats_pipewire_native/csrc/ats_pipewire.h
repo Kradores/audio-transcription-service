@@ -32,9 +32,19 @@ typedef struct ats_pw_transport_stats {
     uint64_t written_records;
     uint64_t read_records;
     uint64_t dropped_records;
+
     uint32_t depth;
     uint32_t capacity;
     uint32_t max_payload_size;
+
+    /*
+     * 1: depth is derived from a validated sequence snapshot.
+     * 0: a valid depth could not be obtained.
+     *
+     * When invalid, depth must not be used for health
+     * monitoring or recovery decisions.
+     */
+    uint32_t depth_valid;
 } ats_pw_transport_stats;
 
 enum {

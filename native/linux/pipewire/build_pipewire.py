@@ -64,6 +64,7 @@ ffibuilder.cdef(
         uint32_t depth;
         uint32_t capacity;
         uint32_t max_payload_size;
+        uint32_t depth_valid;
     } ats_pw_transport_stats;
 
     enum {

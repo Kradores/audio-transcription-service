@@ -19,6 +19,7 @@
 #define ATS_PW_NODE_NAME_CAPACITY 256
 #define ATS_PW_MEDIA_CLASS_CAPACITY 64
 #define ATS_PW_OBSERVER_SYNC_TIMEOUT_NS 5000000000LL
+#define ATS_PW_TRANSPORT_STATS_MAX_ATTEMPTS 8
 
 typedef struct ats_pw_observed_node {
     uint32_t id;
@@ -1191,8 +1192,10 @@ void ats_pw_transport_get_stats(
     ats_pw_transport_stats *out_stats
 )
 {
+    uint64_t read_before;
+    uint64_t read_after;
     uint64_t write_sequence;
-    uint64_t read_sequence;
+    uint64_t depth;
 
     if (
         transport == NULL ||
@@ -1201,31 +1204,10 @@ void ats_pw_transport_get_stats(
         return;
     }
 
-    write_sequence = atomic_load_explicit(
-        &transport->write_sequence,
-        memory_order_acquire
-    );
-
-    read_sequence = atomic_load_explicit(
-        &transport->read_sequence,
-        memory_order_acquire
-    );
-
-    out_stats->written_records =
-        write_sequence;
-
-    out_stats->read_records =
-        read_sequence;
-
-    out_stats->dropped_records =
-        atomic_load_explicit(
-            &transport->dropped_records,
-            memory_order_relaxed
-        );
-
-    out_stats->depth = (uint32_t)(
-        write_sequence -
-        read_sequence
+    memset(
+        out_stats,
+        0,
+        sizeof(*out_stats)
     );
 
     out_stats->capacity =
@@ -1233,6 +1215,68 @@ void ats_pw_transport_get_stats(
 
     out_stats->max_payload_size =
         transport->max_payload_size;
+
+    /*
+     * Observe the consumer sequence on both sides
+     * of the producer sequence.
+     *
+     * Statistics sampling must not introduce
+     * synchronization into the real-time path.
+     */
+    for (
+        unsigned int attempt = 0;
+        attempt < ATS_PW_TRANSPORT_STATS_MAX_ATTEMPTS;
+        ++attempt
+    ) {
+        read_before = atomic_load_explicit(
+            &transport->read_sequence,
+            memory_order_acquire
+        );
+
+        write_sequence = atomic_load_explicit(
+            &transport->write_sequence,
+            memory_order_acquire
+        );
+
+        read_after = atomic_load_explicit(
+            &transport->read_sequence,
+            memory_order_acquire
+        );
+
+        /*
+         * Preserve the observed counters even if
+         * a valid depth cannot be obtained.
+         */
+        out_stats->written_records =
+            write_sequence;
+
+        out_stats->read_records =
+            read_after;
+
+        if (read_before != read_after) {
+            continue;
+        }
+
+        depth =
+            write_sequence - read_after;
+
+        if (depth > transport->capacity) {
+            continue;
+        }
+
+        out_stats->depth =
+            (uint32_t)depth;
+
+        out_stats->depth_valid = 1;
+
+        break;
+    }
+
+    out_stats->dropped_records =
+        atomic_load_explicit(
+            &transport->dropped_records,
+            memory_order_relaxed
+        );
 }
 
 
